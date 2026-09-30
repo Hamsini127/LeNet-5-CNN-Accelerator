@@ -49,7 +49,7 @@ An end-to-end hardware accelerator subsystem for LeNet-5 convolutional neural ne
 |---|---|
 | **Topology Support** | Full LeNet-5 forward inference: Conv1 (5 × 5, 6 filters) → Pool1 (2 × 2 Max) → Conv2 (5 × 5, 16 filters) → Pool2 (2 × 2 Max) → FC1 (400 → 120) → FC2 (120 → 84) → FC3 (84 → 10) |
 | **Arithmetic Precision** | Signed 8-bit weights and activations (Q1.7 format) with a 32-bit accumulator. Layer activations requantize via `>>> 7` arithmetic shift with dynamic ReLU clamping `[0, 127]`. |
-| **Compute Architecture** | 6-lane parallel execution unit. Conv1 and FC layers use output-channel-parallel execution; Conv2 uses input-channel-parallel execution and an unrolled balanced adder tree. |
+| **Compute Architecture** | The design uses two six-lane MAC arrays. mac_array_6lane is used for Conv1 and FC layers, while mac_array_6lane_conv2 processes the six Conv2 input channels in parallel. |
 | **Memory Subsystem & Banking** | Per-lane banking across weights and feature maps to eliminate multi-port write and read contention. 2-cycle sequential scheduling (`TOP` then `BOT`) for 2 × 2 pooling fits dual-port RAM access limits. |
 | **AXI4-Lite** | Configuration, soft reset, execution triggering, status monitoring, and final classification retrieval. |
 | **AXI4-Stream** | Shared 8-bit input stream for image pixels, static weights, and 32-bit bias packets (demultiplexed via `CONTROL[2]`). Dedicated 8-bit output stream for raw 32-bit logit frames. |
@@ -58,8 +58,8 @@ An end-to-end hardware accelerator subsystem for LeNet-5 convolutional neural ne
 
 ### Power Optimization Mechanism
 
-1. **Functional Zero-Gating:** When `act_in == 0`, accumulation is bypassed and registers hold state, preventing wasted arithmetic cycles.
-2. **Combinational Operand Isolation:** When `do_mac = 0` (either `mac_valid = 0` or `act_in == 0`), multiplier inputs are clamped to zero (`act_iso = 0`, `weight_iso = 0`), blocking bus toggles from propagating into the multiplier logic and eliminating unnecessary internal dynamic switching power.
+1. **Functional Zero-Gating:** When `act_in == 0`, the MAC update is skipped and the accumulator keeps its current value.
+2. **Combinational Operand Isolation:** When `do_mac = 0`, `act_iso` and `weight_iso` are forced to zero before the multiplier. This prevents input toggles from reaching the multiplier logic when the MAC operation is not required.
 
 ---
 
@@ -127,8 +127,8 @@ The control and status interface occupies a 32-bit aligned memory-mapped region.
 | `0x00` | **CONTROL** | R/W | `[31:3]` | Reserved |
 | `0x04` | **STATUS** | R-only | `[0]` | `busy` — high while accelerator core executes an inference |
 | `0x04` | **STATUS** | R-only | `[1]` | `done` — set upon completion; holds until cleared by next start |
-| `0x04` | **STATUS** | R-only | `[2]` | `ready` — high when system is idle and receptive to commands |
-| `0x04` | **STATUS** | R-only | `[3]` | `weight_loaded` — set after all weight/bias packets commit |
+| `0x04` | **STATUS** | R-only | `[2]` | `error` — currently hardwired to 0 |
+| `0x04` | **STATUS** | R-only | `[3]` | Reserved |
 | `0x04` | **STATUS** | R-only | `[31:4]` | Reserved |
 | `0x08` | **CONFIG** | R/W | `[31:0]` | General configuration register crossed via `req_ack_cdc` |
 | `0x0C` | **RESULT** | R-only | `[3:0]` | Argmax predicted class label (`0`–`9`) |
@@ -269,7 +269,7 @@ The testbenches load images, weights, biases, and reference golden outputs via `
 
 ### 5.4 Parallel Speedup
 
-- **Parallel Speedup:** Conv1 achieves a measured **6.0× speedup** over single-MAC execution (40,768 cycles vs. 244,608 cycles in standalone testbench mode).
+- **Parallel Speedup:** A standalone Conv1 testbench measured a 6.0× speedup over the single-MAC implementation, reducing the Conv1 computation from 244,608 to 40,768 cycles.
 
 ### 5.5 Standalone Compute Module Synthesis
 
